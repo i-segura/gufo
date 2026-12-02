@@ -2777,7 +2777,8 @@ bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
 }
 
 void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
-                       const float* inject_w, const DeviceMixer* next) const {
+                       const float* inject_w, const DeviceMixer* next,
+                       bool steered) const {
   const Config& c = config();
   inject_fused_ = nullptr;
   const bool moe_vec = std::exchange(moe_vec_pending_, false);
@@ -2789,11 +2790,11 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   // same norm quantized into the tiled Q8 layout for its W8A8 down
   // projection: half the bytes for the combine and the epilogue, and no
   // separate activation pass for the projection.
-  // Steering forbids the wide handoff: a steered boundary rewrites res
-  // after this combine, so the norm must not be cached in the half/tiled
-  // layout here; the next mixer recomputes it from the steered residual.
-  xn_half_ = wide_mixer_ && options_.steering == nullptr &&
-             MatrixRows(n_tokens) && gamma != nullptr;
+  // A steered boundary forbids the wide handoff: it rewrites res after this
+  // combine, so the norm must not be cached in the half/tiled layout here;
+  // the next mixer recomputes it from the steered residual.
+  xn_half_ =
+      wide_mixer_ && !steered && MatrixRows(n_tokens) && gamma != nullptr;
   xn_q8_ready_ = {};  // s_.xn is rewritten (or left stale) below
   // The next mixer's inject pass reads only the F16 norm written here.
   const float* fused_inject = xn_half_ && n_tokens >= 96 ? inject_w : nullptr;
@@ -4814,9 +4815,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       // Steering keeps every boundary fold visible: no deferring residual
       // updates and no epilogue left to the next layer's fused mixer (a
       // steered boundary projects between the fold and the next read).
-      defer_residual_ =
-          options_.steering == nullptr &&
-          stages_->MoeDefersEpilogue(StageCtx(&l, rows, error_msg));
+      defer_residual_ = !SteerAt(il) && stages_->MoeDefersEpilogue(
+                                            StageCtx(&l, rows, error_msg));
       // The wide FFN reads the mix only through its F16 rows (router, routed
       // experts) and tiled Q8 rows (shared expert).
       const bool no_f32 = prefill_phase && defer_residual_ &&
@@ -4832,8 +4832,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       mix_next_ = nullptr;
       // A decode pass's MoE epilogue runs in the next layer's fused mixer
       // when the combine below joins it.
-      moe_defer_ok_ = options_.steering == nullptr && !prefill_phase &&
-                      next_norm != nullptr && il + 1 < end_layer &&
+      moe_defer_ok_ = !SteerAt(il) && !prefill_phase && next_norm != nullptr &&
+                      il + 1 < end_layer &&
                       FusedMixer(layers[il + 1].hc_attn, rows);
       const bool moe_ok =
           mixed_ok && Moe(l, s_.mixed, s_.block_out, rows, error_msg);
@@ -4851,7 +4851,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       // anything reads the residual again.
       const bool steer = SteerAt(il);
       Combine(s_.res, next_norm, rows, next_inject,
-              !steer && il + 1 < end_layer ? &layers[il + 1].hc_attn : nullptr);
+              !steer && il + 1 < end_layer ? &layers[il + 1].hc_attn : nullptr,
+              steer);
       if (steer) {
         ApplySteering(s_.res, il, rows);
         steered = true;

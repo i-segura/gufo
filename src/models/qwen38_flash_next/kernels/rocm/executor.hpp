@@ -767,7 +767,7 @@ private:
   /// between, is left to that mixer's single launch (FusedMixer).
   void Combine(float* res, const float* gamma, std::uint32_t n_tokens,
                const float* inject_w = nullptr,
-               const DeviceMixer* next = nullptr) const;
+               const DeviceMixer* next = nullptr, bool steered = false) const;
   /// Whether a steered boundary follows the fold of trunk layer `il`
   /// (steering.hpp; false when unsteered or outside the layer range).
   [[nodiscard]] bool SteerAt(std::uint32_t il) const noexcept {

@@ -106,8 +106,7 @@ int main() {
         // The projection leaves (1 - scale) * dot along v; only scale 1 is
         // fully orthogonal.
         const double expected_post = (1.0 - static_cast<double>(scale)) * dot;
-        if (std::fabs(post - expected_post) >
-            1e-3 * std::sqrt(magnitude))
+        if (std::fabs(post - expected_post) > 1e-3 * std::sqrt(magnitude))
           orthogonal = false;
       }
     }

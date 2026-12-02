@@ -194,13 +194,26 @@ std::shared_ptr<models::qwen38_flash_next::Model> LoadFlashNextModel(
     std::cerr << "Unsupported Flash-Next chat template: " << error << '\n';
     return nullptr;
   }
+  std::optional<SteeringOptions> steering;
+  {
+    SteeringOptions parsed;
+    bool present = false;
+    if (!ParseSteeringOptions(opt.provider_options, &parsed, &present,
+                              &error)) {
+      std::cerr << "Flash-Next load failed: " << error << '\n';
+      return nullptr;
+    }
+    if (present)
+      steering = parsed;
+  }
   auto model = models::qwen38_flash_next::Model::Load(
       opt.model_path,
       {.max_context = kDefaultContext,
        .mtp_model_path =
            opt.speculative_backend == "mtp" ? opt.mtp_model_path : "",
        .max_draft_tokens = opt.draft_tokens,
-       .vision_model_path = opt.vision_model_path},
+       .vision_model_path = opt.vision_model_path,
+       .steering = steering},
       &error);
   PrintModelLoadTime(load_start, model != nullptr);
   if (!model)
@@ -327,6 +340,18 @@ int RunQwen38FlashNextBenchmarkImpl(
   }
 
   std::string error;
+  std::optional<SteeringOptions> steering;
+  {
+    SteeringOptions parsed;
+    bool present = false;
+    if (!ParseSteeringOptions(options.provider_options, &parsed, &present,
+                              &error)) {
+      std::cerr << "Error creating Qwen3.8-Flash-Next model: " << error << '\n';
+      return 1;
+    }
+    if (present)
+      steering = parsed;
+  }
   auto model = qfn::Model::Load(
       options.model_path,
       qfn::ModelOptions{
@@ -334,6 +359,7 @@ int RunQwen38FlashNextBenchmarkImpl(
           .mtp_model_path = mtp ? options.mtp_model_path : "",
           .max_draft_tokens = std::max<std::uint32_t>(1, options.draft_tokens),
           .rope_scaling = rope_scaling,
+          .steering = steering,
       },
       &error);
   if (model == nullptr) {
