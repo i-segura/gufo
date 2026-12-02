@@ -103,7 +103,11 @@ int main() {
           post += static_cast<double>(out[base + d]) * v[d];
           magnitude += static_cast<double>(out[base + d]) * out[base + d];
         }
-        if (std::fabs(post) > 1e-3 * std::sqrt(magnitude))
+        // The projection leaves (1 - scale) * dot along v; only scale 1 is
+        // fully orthogonal.
+        const double expected_post = (1.0 - static_cast<double>(scale)) * dot;
+        if (std::fabs(post - expected_post) >
+            1e-3 * std::sqrt(magnitude))
           orthogonal = false;
       }
     }
