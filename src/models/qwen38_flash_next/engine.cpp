@@ -141,6 +141,16 @@ std::shared_ptr<Model> Model::Load(
                                " tokens");
     return nullptr;
   }
+  if (options.steering) {
+    auto vectors = std::make_unique<SteeringVectors>();
+    if (!LoadSteeringVectors(*options.steering, c.hidden_size, c.num_layers,
+                             vectors.get(), error_msg)) {
+      return nullptr;
+    }
+    if (vectors->Enabled()) {
+      m->steering_vectors_ = std::move(vectors);
+    }
+  }
   try {
     m->vision_ =
         qwen::vision::Encoder::Open(m->source_->VisionPath(model_path),
@@ -208,6 +218,7 @@ std::shared_ptr<Model> Model::Load(
   exec.max_speculative = exec.max_logit_rows;
   exec.max_context = options.max_context;
   exec.stages = m->stages_.get();
+  exec.steering = m->steering_vectors_.get();
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);
   if (!m->executor_) {

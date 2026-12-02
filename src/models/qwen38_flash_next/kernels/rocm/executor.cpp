@@ -1257,6 +1257,21 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->wide_mixer_ = c.hc_count == 4 && c.hidden_size % 32 == 0 &&
                    !model.layers().empty() &&
                    model.layers()[0].hc_ffn.down.type == GgmlType::kQ8_0;
+  // Control-vector steering (steering.hpp): one row per steered boundary,
+  // uploaded once so captured decode graphs replay constant directions.
+  if (e->options_.steering != nullptr) {
+    const SteeringVectors& sv = *e->options_.steering;
+    e->steering_rows_ = Alloc<float>(a, sv.rows.size(), error_msg);
+    if (e->steering_rows_ == nullptr ||
+        !Check(hipMemcpyAsync(e->steering_rows_, sv.rows.data(),
+                              sv.rows.size() * sizeof(float),
+                              hipMemcpyHostToDevice, e->stream_),
+               "control vector upload", error_msg) ||
+        !Check(hipStreamSynchronize(e->stream_), "control vector upload",
+               error_msg)) {
+      return nullptr;
+    }
+  }
   if (model.has_mtp()) {
     s.mtp_argmax = Alloc<ArgmaxCandidate>(a, kArgmaxParts, error_msg);
     // The draft token and its confidence (float bits), one host transfer.
@@ -2188,6 +2203,22 @@ void Executor::DropReadyQ8() const {
   pending_combine_ = {};  // a cancelled pass may have left one
 }
 
+void Executor::ApplySteering(float* res, std::uint32_t il,
+                             std::uint32_t n_tokens) const {
+  const SteeringVectors& sv = *options_.steering;
+  const std::uint32_t row = il - sv.first_layer;
+  const float scale = sv.scales[row];
+  if (scale != 0.0F) {
+    HcSteer(res, steering_rows_ + static_cast<std::size_t>(row) * sv.hidden,
+            scale, n_tokens, sv.hidden, config().hc_count,
+            sv.mode == SteeringMode::kProject, stream_);
+  }
+  // A combine may have cached the norm of res (and its quantized copies)
+  // from before the steering; the next mixer recomputes what it reads.
+  DropReadyQ8();
+  q8t_src_ = nullptr;
+}
+
 bool Executor::Quantize(const float* x, std::uint32_t n_tokens, std::uint32_t k,
                         Q8Input* q, std::string* error_msg) const {
   q->x = x;
@@ -2758,7 +2789,11 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   // same norm quantized into the tiled Q8 layout for its W8A8 down
   // projection: half the bytes for the combine and the epilogue, and no
   // separate activation pass for the projection.
-  xn_half_ = wide_mixer_ && MatrixRows(n_tokens) && gamma != nullptr;
+  // Steering forbids the wide handoff: a steered boundary rewrites res
+  // after this combine, so the norm must not be cached in the half/tiled
+  // layout here; the next mixer recomputes it from the steered residual.
+  xn_half_ = wide_mixer_ && options_.steering == nullptr &&
+             MatrixRows(n_tokens) && gamma != nullptr;
   xn_q8_ready_ = {};  // s_.xn is rewritten (or left stale) below
   // The next mixer's inject pass reads only the F16 norm written here.
   const float* fused_inject = xn_half_ && n_tokens >= 96 ? inject_w : nullptr;
@@ -4774,8 +4809,13 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                                  il + 1 == c.num_layers && n > needed
                              ? (n - needed) / 128 * 128
                              : 0U;
+    bool steered = false;  ///< a boundary projection rewrote res below
     const auto finish = [&](std::uint32_t rows) {
+      // Steering keeps every boundary fold visible: no deferring residual
+      // updates and no epilogue left to the next layer's fused mixer (a
+      // steered boundary projects between the fold and the next read).
       defer_residual_ =
+          options_.steering == nullptr &&
           stages_->MoeDefersEpilogue(StageCtx(&l, rows, error_msg));
       // The wide FFN reads the mix only through its F16 rows (router, routed
       // experts) and tiled Q8 rows (shared expert).
@@ -4792,8 +4832,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       mix_next_ = nullptr;
       // A decode pass's MoE epilogue runs in the next layer's fused mixer
       // when the combine below joins it.
-      moe_defer_ok_ = !prefill_phase && next_norm != nullptr &&
-                      il + 1 < end_layer &&
+      moe_defer_ok_ = options_.steering == nullptr && !prefill_phase &&
+                      next_norm != nullptr && il + 1 < end_layer &&
                       FusedMixer(layers[il + 1].hc_attn, rows);
       const bool moe_ok =
           mixed_ok && Moe(l, s_.mixed, s_.block_out, rows, error_msg);
@@ -4806,9 +4846,16 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       if (il + 1 < end_layer)
         Prefetch(rows, &layers[il + 1].hc_attn.down, kPrefetchMixerBytes);
       // The next layer's mixer follows in this pass (without a PLE step:
-      // next_norm is null before a PLE layer).
+      // next_norm is null before a PLE layer). A steered boundary leaves
+      // the fold unfused and projects out the boundary direction before
+      // anything reads the residual again.
+      const bool steer = SteerAt(il);
       Combine(s_.res, next_norm, rows, next_inject,
-              il + 1 < end_layer ? &layers[il + 1].hc_attn : nullptr);
+              !steer && il + 1 < end_layer ? &layers[il + 1].hc_attn : nullptr);
+      if (steer) {
+        ApplySteering(s_.res, il, rows);
+        steered = true;
+      }
       return true;
     };
     if (skipped != 0) {
@@ -4850,7 +4897,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     } else if (!finish(n)) {
       return false;
     }
-    normed = next_norm != nullptr;
+    normed = next_norm != nullptr && !steered;
     // A pass whose n-gram rows were not prefetched (a prompt's first) waits
     // for the table read at the PLE layer: yield right after it as well.
     if (hook_ && prefill_phase && il + 1 < c.num_layers &&

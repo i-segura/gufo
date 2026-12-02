@@ -69,6 +69,31 @@ multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
 Memory grows with the context in use: about 27.5 KiB per token with MTP. Gufo
 reserves the configured capacity when it starts.
 
+## Control vectors
+
+A **control vector** is a small GGUF file of per-layer directions that
+steers the model's internal activations instead of its weights. Gufo applies
+the direction of each steered layer after that layer folds into the residual,
+before the next layer reads it, the same point and arithmetic as llama.cpp's
+control-vector hooks: a file scored against llama.cpp behaves the same here.
+
+```sh
+gufo serve llm --model flash-next-q4 \
+  --control-vector ~/vectors/projection.gguf \
+  --control-vector-mode project --control-vector-scale 1.0 \
+  --control-vector-layers 4-44
+```
+
+The last three options are optional; the defaults shown are a good starting
+point for direction files published with llama.cpp settings. The vector,
+mode, scale and layer range are fixed when the model loads; changing them
+means restarting. A steered model keeps its own cache identity, so it never
+shares prefix caches with an unsteered model or a differently steered one.
+
+> **Warning:** A control vector changes what the model refuses, says or
+> hides. Use files you trust and understand, and evaluate the result before
+> serving it to others.
+
 ## Images
 
 Gufo finds `mmproj-BF16.gguf` next to the target; pass `--mmproj PATH` to use

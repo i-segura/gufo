@@ -92,6 +92,58 @@
         "flash-next-q4"
       ],
       "help": "MTP draft model path for speculative decoding"
+    },
+    {
+      "name": "--control-vector",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "controlvector GGUF to steer out of the trunk residual"
+    },
+    {
+      "name": "--control-vector-mode",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "control-vector application: project (default) or add"
+    },
+    {
+      "name": "--control-vector-scale",
+      "type": "number",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "control-vector strength (default 1.0)"
+    },
+    {
+      "name": "--control-vector-layers",
+      "type": "string",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "flash-next-q4"
+      ],
+      "help": "first-last trunk layer boundaries to steer (default 4-44)"
     }
   ],
   "targets": {
@@ -168,6 +220,12 @@
     {
       "target": "qwen38_flash_next_continuation_layout_test",
       "ctest": "qwen38_flash_next\\.continuation_layout",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "qwen38_flash_next_steering_test",
+      "ctest": "qwen38_flash_next\\.steering$",
       "check_pr": true,
       "windows_build": true
     }

@@ -282,11 +282,11 @@ public:
           model_->DecodeConcurrency(),
           models::qwen38_flash_next::RopePositionPolicy(
               model_->config().rope_scaling),
-          artifact_scheme, draft_scheme);
+          artifact_scheme, draft_scheme, model_->SteeringDescription());
     } else {
       component_identity_ = QwenFlashNextProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
-          model_->DecodeConcurrency());
+          model_->DecodeConcurrency(), model_->SteeringDescription());
     }
   }
 
@@ -887,6 +887,17 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       *error = "Qwen3.8-Flash-Next MTP HTTP decoding requires --mtp-model";
     return nullptr;
   }
+  std::optional<SteeringOptions> steering;
+  {
+    SteeringOptions parsed;
+    bool present = false;
+    if (!ParseSteeringOptions(options.provider_options, &parsed, &present,
+                              error)) {
+      return nullptr;
+    }
+    if (present)
+      steering = parsed;
+  }
   std::string load_error;
   auto model =
       Model::Load(options.model_path,
@@ -897,6 +908,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
                       .decode_concurrency =
                           DecodeConcurrencyForSessions(options.session_count),
                       .rope_scaling = rope_scaling,
+                      .steering = steering,
                   },
                   std::move(stages), std::move(weights), &load_error);
   if (!model) {

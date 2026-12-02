@@ -32,6 +32,7 @@
 #include "src/models/qwen38_flash_next/mtp_sampling.hpp"
 #include "src/models/qwen38_flash_next/ngram.hpp"
 #include "src/models/qwen38_flash_next/stages.hpp"
+#include "src/models/qwen38_flash_next/steering.hpp"
 
 namespace gufo::models::qwen38_flash_next::rocm {
 class Executor;
@@ -338,6 +339,10 @@ public:
     /// Per-layer stages (stages.hpp); null runs the GGUF defaults. Must
     /// outlive the executor.
     ext::qwen::flash_next::Stages* stages{nullptr};
+    /// Control-vector steering (steering.hpp); null runs unsteered. The
+    /// rows upload with the executor, so captured decode graphs replay the
+    /// same constant directions. Must outlive the executor.
+    const SteeringVectors* steering{nullptr};
   };
 
   ~Executor();
@@ -763,6 +768,18 @@ private:
   void Combine(float* res, const float* gamma, std::uint32_t n_tokens,
                const float* inject_w = nullptr,
                const DeviceMixer* next = nullptr) const;
+  /// Whether a steered boundary follows the fold of trunk layer `il`
+  /// (steering.hpp; false when unsteered or outside the layer range).
+  [[nodiscard]] bool SteerAt(std::uint32_t il) const noexcept {
+    const SteeringVectors* v = options_.steering;
+    return v != nullptr && il >= v->first_layer && il <= v->last_layer;
+  }
+  /// Applies the boundary direction of trunk layer `il` to `res` and
+  /// invalidates the norm rows a Combine left cached from its pre-steering
+  /// value (the steered boundary also forbids the deferring combines, so
+  /// nothing else reads res or xn before the next HcMix recomputes them).
+  void ApplySteering(float* res, std::uint32_t il,
+                     std::uint32_t n_tokens) const;
   /// Whether HcMix runs a decode batch of `m` as one HcMixQ8Fused launch.
   bool FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const;
   /// Hashes the batch's n-gram rows and starts reading them from disk, so
@@ -920,6 +937,9 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::flash_next::Stages* stages_{nullptr};
+  /// Uploaded directions of options_.steering, one row of hidden floats per
+  /// steered boundary; null when unsteered.
+  float* steering_rows_{nullptr};
   /// Rollbacks of a verification leave the recurrent state for the next
   /// decode pass to rebuild (Session::gdn_pending_); only with the GGUF
   /// stages, which read that state through GatedDeltaNet alone.

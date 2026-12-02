@@ -21,6 +21,7 @@
 #include "src/models/qwen38_flash_next/config.hpp"
 #include "src/models/qwen38_flash_next/mtp_policy.hpp"
 #include "src/models/qwen38_flash_next/ngram.hpp"
+#include "src/models/qwen38_flash_next/steering.hpp"
 
 namespace gufo::core {
 class GgufReader;
@@ -62,6 +63,9 @@ struct ModelOptions {
   /// artifact's own setting, which is always off: no GGUF metadata key sets
   /// it today.
   std::optional<RopeScaling> rope_scaling{};
+  /// Control-vector steering of the trunk residual (steering.hpp). Empty
+  /// runs unsteered.
+  std::optional<SteeringOptions> steering{};
 };
 
 class Session;
@@ -132,6 +136,14 @@ public:
     return options_.decode_concurrency;
   }
   [[nodiscard]] std::string ModelName() const;
+  /// Control-vector steering active on this model (steering.hpp), or null.
+  [[nodiscard]] const SteeringVectors* steering() const noexcept {
+    return steering_vectors_.get();
+  }
+  /// The `steering=` identity value when steered, empty otherwise.
+  [[nodiscard]] std::string SteeringDescription() const {
+    return steering_vectors_ ? steering_vectors_->Description() : std::string();
+  }
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.
   [[nodiscard]] std::string ArtifactIdentity() const;
@@ -170,6 +182,8 @@ private:
   std::unique_ptr<ext::qwen::flash_next::WeightSource> source_;
   /// Outlives executor_, which calls it.
   std::unique_ptr<ext::qwen::flash_next::Stages> stages_;
+  /// Control-vector directions; executor_ points into it.
+  std::unique_ptr<SteeringVectors> steering_vectors_;
   /// Rows of a narrow prompt pass (WeightSource::PreferredPrefillChunk).
   std::uint32_t prefill_chunk_{0};
   std::unique_ptr<ModelWeights> weights_;

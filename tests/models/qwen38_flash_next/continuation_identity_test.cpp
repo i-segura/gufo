@@ -32,6 +32,29 @@ void FlashCases() {
                          draft, artifact, true, 4096, 4, 1, "absolute-v1"));
 }
 
+void SteeringCases() {
+  const std::string steering =
+      "project,layers=4-44,vector=" + std::string(64, 'c');
+  Golden("steering", QwenFlashNextCompatibilityIdentity(
+                         artifact, "ignored", false, 4096, 4, 1, "absolute-v1",
+                         gufo::ext::kGgufIdentityScheme,
+                         gufo::ext::kGgufIdentityScheme, steering));
+  const auto base = QwenFlashNextCompatibilityIdentity(
+      artifact, "ignored", false, 4096, 4, 1, "absolute-v1");
+  Require(Text(base).find("steering=") == std::string::npos,
+          "unsteered identity gained a steering line");
+  Require(QwenFlashNextCompatibilityIdentity(
+              artifact, "ignored", false, 4096, 4, 1, "absolute-v1",
+              gufo::ext::kGgufIdentityScheme, gufo::ext::kGgufIdentityScheme,
+              steering) != base,
+          "steering aliases the unsteered identity");
+  int model{};
+  const auto process = QwenFlashNextProcessIdentity(&model, 4096, false, 4, 1);
+  Require(QwenFlashNextProcessIdentity(&model, 4096, false, 4, 1, steering) !=
+              process,
+          "process steering aliases the unsteered identity");
+}
+
 void Validation() {
   for (const std::string& bad :
        {std::string{}, std::string(63, 'a'), std::string(64, 'A'),
@@ -84,6 +107,7 @@ void Validation() {
 int main() {
   return identity_test::Run([] {
     identity_test::FlashCases();
+    identity_test::SteeringCases();
     identity_test::Validation();
   });
 }

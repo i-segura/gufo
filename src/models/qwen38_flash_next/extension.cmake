@@ -7,6 +7,7 @@ gufo_extension_target(
     continuation_layout.cpp
     ngram.cpp
     rope_scaling.cpp
+    steering.cpp
     weights.cpp
     bench_yarn.cpp
     probe.cpp

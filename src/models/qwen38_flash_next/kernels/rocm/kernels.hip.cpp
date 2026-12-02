@@ -8083,6 +8083,36 @@ void HcApplyDeferred(float* res, const float* block_out, const float* w,
                      stream, res, block_out, w, hidden);
 }
 
+/// Control-vector steering of one residual stream. project removes the
+/// component along `v` (`res -= scale * (res . v) * v`); add is llama.cpp's
+/// stock `res += scale * v`.
+template<bool kProject>
+__global__ void HcSteerKernel(float* res, const float* v, float scale,
+                              std::uint32_t hidden) {
+  __shared__ float shared[32];
+  const std::uint32_t t = blockIdx.x;
+  const std::uint32_t s = blockIdx.y;
+  float* row = res + (static_cast<std::size_t>(t) * gridDim.y + s) * hidden;
+  float dot = 0.0f;
+  if (kProject) {
+    for (std::uint32_t i = threadIdx.x; i < hidden; i += blockDim.x) {
+      dot += row[i] * v[i];
+    }
+    dot = BlockSum(dot, shared);
+  }
+  for (std::uint32_t i = threadIdx.x; i < hidden; i += blockDim.x) {
+    row[i] = kProject ? row[i] - scale * dot * v[i] : row[i] + scale * v[i];
+  }
+}
+
+void HcSteer(float* res, const float* v, float scale, std::uint32_t n_tokens,
+             std::uint32_t hidden, std::uint32_t streams, bool project,
+             hipStream_t stream) {
+  const auto kernel = project ? HcSteerKernel<true> : HcSteerKernel<false>;
+  hipLaunchKernelGGL(kernel, dim3(n_tokens, streams), dim3(kThreads), 0, stream,
+                     res, v, scale, hidden);
+}
+
 bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   std::uint32_t inject_parts, const float* gamma, __half* xn,
                   void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,

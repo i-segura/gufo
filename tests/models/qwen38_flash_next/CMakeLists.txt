@@ -27,6 +27,7 @@ add_qwen38_flash_next_test(runner_options gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(probe gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(config gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(continuation_layout gufo_qwen38_flash_next "cpu")
+add_qwen38_flash_next_test(steering gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(ngram gufo_qwen38_flash_next "cpu")
 add_qwen38_flash_next_test(mtp_sampling gufo_core "cpu")
 add_qwen38_flash_next_test(rope_scaling gufo_qwen38_flash_next "cpu")
@@ -48,7 +49,8 @@ if (ENGINE_ENABLE_HIP)
   target_compile_definitions(qwen38_flash_next_test_hip INTERFACE ENGINE_ENABLE_HIP=1)
   foreach(name IN ITEMS mtp_ops blaslt_ops hc_mix_ops hc_route_ops gdn_ops
       attention_ops moe_epilogue_ops moe_ids_ops projection_ops routed_wmma_ops
-      select_ops snapshot_copy verification_sampling wide_verification)
+      select_ops snapshot_copy verification_sampling wide_verification
+      steering_ops)
     add_qwen38_flash_next_test(${name} qwen38_flash_next_test_hip "hip;gpu;gfx1151")
   endforeach()
   # Reuse the synthetic model fixture, with short prompts around a reduced
@@ -115,6 +117,19 @@ if (ENGINE_ENABLE_HIP)
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 1800)
+  # Control-vector steering on real weights (steering_model_test.cpp): needs
+  # QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_CONTROL_VECTOR.
+  add_executable(qwen38_flash_next_steering_model_test EXCLUDE_FROM_ALL
+    steering_model_test.cpp)
+  target_link_libraries(qwen38_flash_next_steering_model_test PRIVATE
+    qwen38_flash_next_test_hip)
+  add_test(NAME qwen38_flash_next.steering_model
+    COMMAND qwen38_flash_next_steering_model_test)
+  set_tests_properties(qwen38_flash_next.steering_model PROPERTIES
+    LABELS "qwen38_flash_next;hip;gpu;gfx1151;external-model"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE
+    TIMEOUT 1800)
   add_executable(qwen38_flash_next_continuation_probe EXCLUDE_FROM_ALL
     continuation_probe.cpp)
   target_link_libraries(qwen38_flash_next_continuation_probe PRIVATE
@@ -123,7 +138,7 @@ if (ENGINE_ENABLE_HIP)
     DEPENDS qwen38_flash_next_session_test qwen38_flash_next_snapshot_test
       qwen38_flash_next_continuation_adapter_test
       qwen38_flash_next_layered_prefill_test
-      qwen38_flash_next_stage_seam_test)
+      qwen38_flash_next_stage_seam_test qwen38_flash_next_steering_model_test)
 
   add_executable(qwen38_flash_next_dense_gemm_bench EXCLUDE_FROM_ALL
     dense_gemm_bench.cpp)

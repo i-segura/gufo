@@ -241,6 +241,13 @@ bool HcCombineF16(float* res, const float* block_out, const float* inject,
 void HcApplyDeferred(float* res, const float* block_out, const float* w,
                      std::uint32_t n_tokens, std::uint32_t hidden,
                      hipStream_t stream);
+/// Control-vector steering of every hyper-connection stream of `res`
+/// ([tokens][streams][hidden]): each stream's row has its component along the
+/// `hidden`-float direction `v` removed (`row -= scale * (row . v) * v`,
+/// `project`) or gets `row += scale * v` (`add`).
+void HcSteer(float* res, const float* v, float scale, std::uint32_t n_tokens,
+             std::uint32_t hidden, std::uint32_t streams, bool project,
+             hipStream_t stream);
 /// HcCombineF16 with the MoE epilogue fused in: the block output is
 /// MoeEpilogueVec4F16's result over `expert_out` ([tokens][used][hidden]
 /// F16 rows), `weights`, the gated shared expert; it is formed in

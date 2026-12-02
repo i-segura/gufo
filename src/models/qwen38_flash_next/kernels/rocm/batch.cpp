@@ -1380,7 +1380,13 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
               : model_->hc_head().norm.f32();
       UseScratch(base);
       CombineBatch(base.res, next_norm, rows);
-      normed = next_norm != nullptr;
+      // Steering (steering.hpp): project the boundary direction out of the
+      // folded residual before the next layer's mixer reads it, and force
+      // that mixer to recompute the norm the combine cached.
+      const bool steer = SteerAt(il);
+      if (steer)
+        ApplySteering(base.res, il, rows);
+      normed = next_norm != nullptr && !steer;
     }
     for (std::size_t i = 0; i < items.size(); ++i) {
       const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
