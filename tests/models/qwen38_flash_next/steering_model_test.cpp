@@ -56,9 +56,11 @@ struct Result {
   std::vector<std::vector<float>> decode;
   std::vector<std::int32_t> tokens;
   std::string steering_description;
+  std::size_t divergences = 0;
 };
 
-Result Run(const std::string& path, const qfn::SteeringOptions* steering) {
+Result Run(const std::string& path, const qfn::SteeringOptions* steering,
+           const std::vector<std::int32_t>* teacher = nullptr) {
   std::string error;
   qfn::ModelOptions options;
   options.max_context = kContext;
@@ -81,7 +83,14 @@ Result Run(const std::string& path, const qfn::SteeringOptions* steering) {
     const auto token = static_cast<std::int32_t>(
         std::max_element(logits.begin(), logits.end()) - logits.begin());
     r.tokens.push_back(token);
-    Require(session->Evaluate(token, &error), error);
+    // A steered run teacher-forces the stock tokens (the published reference
+    // harness measures KL the same way): free-running chains one argmax flip
+    // into unrelated distributions and hides the per-step evidence.
+    const std::int32_t fed =
+        teacher != nullptr ? (*teacher)[i] : token;
+    if (teacher != nullptr && token != fed)
+      ++r.divergences;
+    Require(session->Evaluate(fed, &error), error);
     r.decode.emplace_back(session->Logits().begin(), session->Logits().end());
   }
   return r;
@@ -167,7 +176,7 @@ int main() {
     Require(decode_same && disabled.tokens == stock.tokens,
             "zero,decode_bitwise");
 
-    const Result steered = Run(model, &steering);
+    const Result steered = Run(model, &steering, &stock.tokens);
     const std::string prefix = "project,layers=4-44,vector=";
     Require(steered.steering_description.rfind(prefix, 0) == 0 &&
                 steered.steering_description.size() == prefix.size() + 64,
@@ -175,16 +184,26 @@ int main() {
     Require(!Same(steered.prefill, stock.prefill), "steered,prefill-differs");
     const double prefill_kl = MeanKl(stock.prefill, steered.prefill);
     double decode_kl = 0.0;
-    for (std::size_t i = 0; i < stock.decode.size(); ++i)
-      decode_kl += MeanKl(stock.decode[i], steered.decode[i]);
+    double decode_kl_max = 0.0;
+    for (std::size_t i = 0; i < stock.decode.size(); ++i) {
+      const double kl = MeanKl(stock.decode[i], steered.decode[i]);
+      decode_kl += kl;
+      decode_kl_max = std::max(decode_kl_max, kl);
+    }
     decode_kl /= static_cast<double>(stock.decode.size());
     std::cout << "steered,prefill_mean_kl," << prefill_kl << '\n';
     std::cout << "steered,decode_mean_kl," << decode_kl << '\n';
+    std::cout << "steered,decode_max_kl," << decode_kl_max << '\n';
     Require(prefill_kl > 0.001 && prefill_kl < 5.0,
             "steered,prefill-kl-in-band");
-    Require(decode_kl > 0.001 && decode_kl < 5.0, "steered,decode-kl-in-band");
-    std::cout << "steered,token_divergences,"
-              << (steered.tokens != stock.tokens ? 1 : 0) << '\n';
+    Require(decode_kl > 0.001 && decode_kl < 5.0,
+            "steered,decode-mean-kl-in-band");
+    // A single teacher-forced step may flip hard (the published validation
+    // notes a 18.27 KL spike on its artifact); a broken projection shows up
+    // in the mean instead.
+    Require(decode_kl_max > 0.0 && decode_kl_max < 40.0,
+            "steered,decode-max-kl-in-band");
+    std::cout << "steered,argmax_divergences," << steered.divergences << '\n';
   } catch (const std::exception& failure) {
     std::cerr << "steering_model_test: " << failure.what() << '\n';
     return 1;
